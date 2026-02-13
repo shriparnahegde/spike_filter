@@ -1,0 +1,125 @@
+// Code your design here
+// ============================================================
+// Professional I3C/I2C Spike Filter (Enhanced Structural Version)
+// ============================================================
+
+module i3c_i2c_spike_filter_pro #(
+    parameter BASE_LEN = 4,
+    parameter FAST_LEN = 6,
+    parameter EDGE_MAX = 9
+)(
+    input  wire clk,
+    input  wire rst_n,
+
+    input  wire din,        // raw input line
+    input  wire scl_ref,    // filtered SCL (used only for SDA)
+    input  wire is_sda,
+
+    output reg  dout
+);
+
+    // --------------------------------------------------------
+    // 1. Triple Synchronizer (MTBF optimized)
+    // --------------------------------------------------------
+    reg sync1, sync2, sync3;
+
+    always @(posedge clk or negedge rst_n) begin
+        if(!rst_n) begin
+            sync1 <= 1'b1;
+            sync2 <= 1'b1;
+            sync3 <= 1'b1;
+        end else begin
+            sync1 <= din;
+            sync2 <= sync1;
+            sync3 <= sync2;
+        end
+    end
+
+    // --------------------------------------------------------
+    // 2. Edge Activity Monitor (with saturation)
+    // --------------------------------------------------------
+    reg [3:0] edge_counter;
+    reg       fast_mode;
+
+    wire edge_detect = (sync3 ^ dout);
+
+    always @(posedge clk or negedge rst_n) begin
+        if(!rst_n) begin
+            edge_counter <= 0;
+            fast_mode    <= 0;
+        end else begin
+            if(edge_detect && edge_counter < EDGE_MAX)
+                edge_counter <= edge_counter + 1'b1;
+            else if(!edge_detect && edge_counter != 0)
+                edge_counter <= edge_counter - 1'b1;
+
+            fast_mode <= (edge_counter > 4);
+        end
+    end
+
+    wire [3:0] filter_len = fast_mode ? FAST_LEN : BASE_LEN;
+
+    // --------------------------------------------------------
+    // 3. Stability Qualifier
+    // --------------------------------------------------------
+    reg [3:0] stable_cnt;
+    reg       candidate;
+
+    always @(posedge clk or negedge rst_n) begin
+        if(!rst_n) begin
+            candidate  <= 1'b1;
+            stable_cnt <= 0;
+        end else begin
+            if(sync3 == candidate)
+                stable_cnt <= stable_cnt + 1'b1;
+            else begin
+                candidate  <= sync3;
+                stable_cnt <= 0;
+            end
+        end
+    end
+
+    wire stable_edge = (stable_cnt >= filter_len);
+
+    // --------------------------------------------------------
+    // 4. START/STOP Guard (SDA only)
+    // --------------------------------------------------------
+    reg [3:0] scl_high_cnt;
+    wire scl_high_stable;
+
+    always @(posedge clk or negedge rst_n) begin
+        if(!rst_n)
+            scl_high_cnt <= 0;
+        else if(scl_ref)
+            scl_high_cnt <= scl_high_cnt + 1'b1;
+        else
+            scl_high_cnt <= 0;
+    end
+
+    assign scl_high_stable = (scl_high_cnt >= BASE_LEN);
+
+    wire allow_update =
+        (!is_sda) ? stable_edge :
+        (stable_edge && scl_high_stable);
+
+    // --------------------------------------------------------
+  
+    // --------------------------------------------------------
+    reg qualified_state;
+
+    always @(posedge clk or negedge rst_n) begin
+        if(!rst_n)
+            qualified_state <= 1'b1;
+        else if(allow_update)
+            qualified_state <= candidate;
+    end
+
+    // Final registered output
+    always @(posedge clk or negedge rst_n) begin
+        if(!rst_n)
+            dout <= 1'b1;
+        else
+            dout <= qualified_state;
+    end
+
+endmodule
